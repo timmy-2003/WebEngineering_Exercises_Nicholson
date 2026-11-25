@@ -1,15 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance, LightMyRequestResponse } from 'fastify';
-import { testApp } from './helpers.js';
+import { createMemoryRepos } from '../src/repositories/memory.js';
+import { createUser, login, testApp, testBears } from './helpers.js';
 import { Comment, CommentList } from '../src/schemas/comment.js';
 import { loadEnv } from '../src/schemas/env.js';
 
 const env = loadEnv({ USER_AGENT: 'BearApp/0.1 (test)' });
 
 let app: FastifyInstance;
+let cookie: string;
 
 beforeEach(async () => {
-  app = await testApp({ env });
+  const repos = createMemoryRepos({ bears: testBears });
+  await createUser(repos, 'ada@x.org');
+  app = await testApp({ env, repos });
+  cookie = await login(app, 'ada@x.org');
 });
 
 afterEach(async () => {
@@ -23,6 +28,7 @@ async function post(
   return await app.inject({
     method: 'POST',
     url: `/api/bears/${bearId}/comments`,
+    headers: { cookie },
     payload,
   });
 }
@@ -40,20 +46,20 @@ async function list(bearId: string): Promise<Comment[]> {
 
 describe('POST /api/bears/:id/comments', () => {
   it('creates a comment: 201 with Location, trimmed fields', async () => {
-    const res = await post('ursus-arctos', { author: ' Ada ', text: 'Hi' });
+    const res = await post('ursus-arctos', { text: 'Hi' });
 
     expect(res.statusCode).toBe(201);
     const comment = Comment.parse(res.json());
     expect(res.headers.location).toBe(`/api/comments/${comment.id}`);
     expect(comment).toMatchObject({
       bearId: 'ursus-arctos',
-      author: 'Ada',
+      author: 'ada',
       text: 'Hi',
     });
   });
 
   it('makes the Location URI resolvable', async () => {
-    const created = await post('ursus-arctos', { author: 'Ada', text: 'Hi' });
+    const created = await post('ursus-arctos', { text: 'Hi' });
     const res = await app.inject({
       method: 'GET',
       url: String(created.headers.location),
@@ -63,15 +69,8 @@ describe('POST /api/bears/:id/comments', () => {
     expect(res.json()).toEqual(created.json());
   });
 
-  it('rejects a whitespace-only author with 400', async () => {
-    const res = await post('ursus-arctos', { author: '   ', text: 'x' });
-
-    expect(res.statusCode).toBe(400);
-  });
-
   it('rejects text over 2000 characters with 400', async () => {
     const res = await post('ursus-arctos', {
-      author: 'Ada',
       text: 'x'.repeat(2001),
     });
 
@@ -80,20 +79,10 @@ describe('POST /api/bears/:id/comments', () => {
 
   it('accepts text of exactly 2000 characters', async () => {
     const res = await post('ursus-arctos', {
-      author: 'Ada',
       text: 'x'.repeat(2000),
     });
 
     expect(res.statusCode).toBe(201);
-  });
-
-  it('rejects an author over 80 characters with 400', async () => {
-    const res = await post('ursus-arctos', {
-      author: 'a'.repeat(81),
-      text: 'x',
-    });
-
-    expect(res.statusCode).toBe(400);
   });
 
   it('rejects a body without fields with 400', async () => {
@@ -101,7 +90,7 @@ describe('POST /api/bears/:id/comments', () => {
   });
 
   it('is 404 for an unknown bear', async () => {
-    const res = await post('no-such-bear', { author: 'Ada', text: 'Hi' });
+    const res = await post('no-such-bear', { text: 'Hi' });
 
     expect(res.statusCode).toBe(404);
   });
@@ -109,8 +98,8 @@ describe('POST /api/bears/:id/comments', () => {
 
 describe('GET /api/bears/:id/comments', () => {
   it('lists comments newest first', async () => {
-    await post('ursus-arctos', { author: 'Ada', text: 'first' });
-    await post('ursus-arctos', { author: 'Bob', text: 'second' });
+    await post('ursus-arctos', { text: 'first' });
+    await post('ursus-arctos', { text: 'second' });
 
     expect((await list('ursus-arctos')).map((c) => c.text)).toEqual([
       'second',
@@ -119,9 +108,9 @@ describe('GET /api/bears/:id/comments', () => {
   });
 
   it('pages with limit and nextCursor', async () => {
-    await post('ursus-arctos', { author: 'Ada', text: 'one' });
-    await post('ursus-arctos', { author: 'Ada', text: 'two' });
-    await post('ursus-arctos', { author: 'Ada', text: 'three' });
+    await post('ursus-arctos', { text: 'one' });
+    await post('ursus-arctos', { text: 'two' });
+    await post('ursus-arctos', { text: 'three' });
     const url = '/api/bears/ursus-arctos/comments?limit=2';
 
     const first = CommentList.parse(
@@ -143,7 +132,7 @@ describe('GET /api/bears/:id/comments', () => {
   });
 
   it('keeps comments per bear', async () => {
-    await post('ursus-arctos', { author: 'Ada', text: 'brown' });
+    await post('ursus-arctos', { text: 'brown' });
 
     expect(await list('ailuropoda-melanoleuca')).toEqual([]);
   });
@@ -161,12 +150,13 @@ describe('GET /api/bears/:id/comments', () => {
 describe('DELETE /api/comments/:commentId', () => {
   it('returns 204 with an empty body and removes the comment', async () => {
     const { id } = Comment.parse(
-      (await post('ursus-arctos', { author: 'Ada', text: 'Hi' })).json()
+      (await post('ursus-arctos', { text: 'Hi' })).json()
     );
 
     const res = await app.inject({
       method: 'DELETE',
       url: `/api/comments/${id}`,
+      headers: { cookie },
     });
 
     expect(res.statusCode).toBe(204);
@@ -180,13 +170,18 @@ describe('DELETE /api/comments/:commentId', () => {
 
   it('answers a second DELETE with 404', async () => {
     const { id } = Comment.parse(
-      (await post('ursus-arctos', { author: 'Ada', text: 'Hi' })).json()
+      (await post('ursus-arctos', { text: 'Hi' })).json()
     );
-    await app.inject({ method: 'DELETE', url: `/api/comments/${id}` });
+    await app.inject({
+      method: 'DELETE',
+      url: `/api/comments/${id}`,
+      headers: { cookie },
+    });
 
     const res = await app.inject({
       method: 'DELETE',
       url: `/api/comments/${id}`,
+      headers: { cookie },
     });
 
     expect(res.statusCode).toBe(404);
@@ -196,6 +191,7 @@ describe('DELETE /api/comments/:commentId', () => {
     const res = await app.inject({
       method: 'DELETE',
       url: '/api/comments/abc',
+      headers: { cookie },
     });
 
     expect(res.statusCode).toBe(400);
@@ -208,9 +204,13 @@ describe.each(['naive', 'locked'] as const)(
     let reportApp: FastifyInstance;
 
     beforeEach(async () => {
+      const repos = createMemoryRepos({ bears: testBears });
+      await createUser(repos, 'ada@x.org');
       reportApp = await testApp({
         env: loadEnv({ USER_AGENT: 'BearApp/0.1 (test)', REPORT_MODE: mode }),
+        repos,
       });
+      cookie = await login(reportApp, 'ada@x.org');
     });
 
     afterEach(async () => {
@@ -230,7 +230,8 @@ describe.each(['naive', 'locked'] as const)(
           await reportApp.inject({
             method: 'POST',
             url: '/api/bears/ursus-arctos/comments',
-            payload: { author: 'Ada', text: 'Hi' },
+            headers: { cookie },
+            payload: { text: 'Hi' },
           })
         ).json()
       );

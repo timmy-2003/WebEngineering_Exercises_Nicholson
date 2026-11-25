@@ -16,18 +16,6 @@ import type { CommentDraft } from './comment';
   template: `
     <form class="comment-form" (ngSubmit)="submit()">
       <div class="flex-pair">
-        <label for="name">Your name:</label>
-        <input
-          type="text"
-          name="name"
-          id="name"
-          placeholder="Enter your name"
-          maxlength="80"
-          required
-          [(ngModel)]="author"
-        />
-      </div>
-      <div class="flex-pair">
         <label for="comment">Your comment:</label>
         <input
           type="text"
@@ -55,14 +43,12 @@ import type { CommentDraft } from './comment';
 export class CommentForm {
   readonly save = input.required<(draft: CommentDraft) => Promise<void>>();
 
-  protected readonly author = signal('');
   protected readonly text = signal('');
   protected readonly saving = signal(false);
   protected readonly error = signal<string | null>(null);
 
   protected readonly canSubmit = computed(
-    () =>
-      !this.saving() && this.author().trim() !== '' && this.text().trim() !== ''
+    () => !this.saving() && this.text().trim() !== ''
   );
 
   protected async submit(): Promise<void> {
@@ -72,11 +58,7 @@ export class CommentForm {
     this.saving.set(true);
     this.error.set(null);
     try {
-      await this.save()({
-        author: this.author().trim(),
-        text: this.text().trim(),
-      });
-      this.author.set('');
+      await this.save()({ text: this.text().trim() });
       this.text.set('');
     } catch (err) {
       this.error.set(

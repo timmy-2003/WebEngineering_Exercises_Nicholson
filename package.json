@@ -25,6 +25,8 @@
     "db:seed:comments": "npm run db:seed:comments -w apps/api",
     "db:explain": "npm run db:explain -w apps/api",
     "db:storm": "npm run db:storm -w apps/api --",
+    "attack:login": "npm run attack:login -w apps/api --",
+    "demo:matrix": "bash scripts/curl-matrix.sh",
     "prepare": "husky"
   },
   "author": "Timothy Nicholson",

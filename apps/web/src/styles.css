@@ -305,3 +305,18 @@ body {
   line-height: 32px;
   padding: 0 1rem;
 }
+
+.auth-panel {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.5rem 1rem;
+}
+
+.auth-panel form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}

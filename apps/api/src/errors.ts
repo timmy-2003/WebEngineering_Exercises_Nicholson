@@ -5,7 +5,12 @@ import type { Problem } from './schemas/problem.js';
 const PROBLEMS = 'https://bears.example/problems';
 
 const HTTP_BAD_REQUEST = 400;
+const HTTP_UNAUTHORIZED = 401;
+const HTTP_FORBIDDEN = 403;
 const HTTP_NOT_FOUND = 404;
+const HTTP_CONFLICT = 409;
+const HTTP_PAYLOAD_TOO_LARGE = 413;
+const HTTP_TOO_MANY_REQUESTS = 429;
 const HTTP_UNSUPPORTED_MEDIA_TYPE = 415;
 const HTTP_INTERNAL_SERVER_ERROR = 500;
 const HTTP_BAD_GATEWAY = 502;
@@ -31,6 +36,47 @@ export class NotFoundError extends AppError {
 
   constructor(resource: string, id: string) {
     super(`No ${resource} with id "${id}" exists.`);
+  }
+
+  get publicDetail(): string {
+    return this.message;
+  }
+}
+
+export class UnauthorizedError extends AppError {
+  readonly status = HTTP_UNAUTHORIZED;
+  readonly type = `${PROBLEMS}/unauthenticated`;
+  readonly title = 'Authentication required';
+
+  constructor(readonly publicDetail = 'Log in to continue.') {
+    super(publicDetail);
+  }
+}
+
+export class ForbiddenError extends AppError {
+  readonly status = HTTP_FORBIDDEN;
+  readonly type = `${PROBLEMS}/forbidden`;
+  readonly title = 'Forbidden';
+  readonly publicDetail = 'You are not allowed to do this.';
+}
+
+export class ConflictError extends AppError {
+  readonly status = HTTP_CONFLICT;
+  readonly type = `${PROBLEMS}/conflict`;
+  readonly title = 'Conflict';
+
+  constructor(readonly publicDetail: string) {
+    super(publicDetail);
+  }
+}
+
+export class RateLimitedError extends AppError {
+  readonly status = HTTP_TOO_MANY_REQUESTS;
+  readonly type = `${PROBLEMS}/rate-limited`;
+  readonly title = 'Too many requests';
+
+  constructor(readonly retryAfterSeconds: number) {
+    super(`Too many attempts. Try again in ${retryAfterSeconds} seconds.`);
   }
 
   get publicDetail(): string {
@@ -142,6 +188,15 @@ function clientProblem(err: unknown, instance: string): Problem | null {
       title: 'Unsupported media type',
       status,
       detail: 'Send the request body as application/json.',
+      instance,
+    };
+  }
+  if (status === HTTP_PAYLOAD_TOO_LARGE) {
+    return {
+      type: `${PROBLEMS}/payload-too-large`,
+      title: 'Payload too large',
+      status,
+      detail: 'The request body is larger than 16 KiB.',
       instance,
     };
   }

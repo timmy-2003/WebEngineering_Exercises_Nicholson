@@ -99,7 +99,12 @@ async function toApiError(res: Response): Promise<ApiError> {
 async function send(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set('Accept', 'application/json');
-  const res = await fetch(`${API_BASE_URL}${path}`, { ...init, headers });
+  // `include`: the cross-origin build (:4173) must send the session cookie too.
+  const res = await fetch(`${API_BASE_URL}${path}`, {
+    ...init,
+    headers,
+    credentials: 'include',
+  });
   if (!res.ok) {
     throw await toApiError(res);
   }
@@ -115,6 +120,7 @@ function isComment(value: unknown): value is Comment {
     isObject(value) &&
     typeof value['id'] === 'string' &&
     typeof value['bearId'] === 'string' &&
+    (value['authorId'] === null || typeof value['authorId'] === 'string') &&
     typeof value['author'] === 'string' &&
     typeof value['text'] === 'string' &&
     typeof value['createdAt'] === 'string'
@@ -202,4 +208,72 @@ export async function postComment(
 
 export async function deleteComment(id: string): Promise<void> {
   await send(`/api/comments/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+const HTTP_NO_CONTENT = 204;
+const HTTP_UNAUTHORIZED = 401;
+
+export interface Me {
+  id: string;
+  email: string;
+  role: 'user' | 'moderator';
+}
+
+function isMe(value: unknown): value is Me {
+  return (
+    isObject(value) &&
+    typeof value['id'] === 'string' &&
+    typeof value['email'] === 'string' &&
+    (value['role'] === 'user' || value['role'] === 'moderator')
+  );
+}
+
+async function postAuth(path: string, body?: unknown): Promise<unknown> {
+  const res = await send(path, {
+    method: 'POST',
+    ...(body === undefined
+      ? {}
+      : {
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }),
+  });
+  return res.status === HTTP_NO_CONTENT ? null : await res.json();
+}
+
+async function expectMe(path: string, body: unknown): Promise<Me> {
+  const me = await postAuth(path, body);
+  if (!isMe(me)) {
+    throw unexpectedShape(path);
+  }
+  return me;
+}
+
+export async function register(email: string, password: string): Promise<Me> {
+  return await expectMe('/api/auth/register', { email, password });
+}
+
+export async function login(email: string, password: string): Promise<Me> {
+  return await expectMe('/api/auth/login', { email, password });
+}
+
+export async function logout(): Promise<void> {
+  await postAuth('/api/auth/logout');
+}
+
+/** The logged-in user, or null without a valid session. */
+export async function getMe(): Promise<Me | null> {
+  const path = '/api/auth/me';
+  try {
+    const body = await getJson(path, new AbortController().signal);
+    if (!isMe(body)) {
+      throw unexpectedShape(path);
+    }
+    return body;
+  } catch (err) {
+    if (err instanceof ApiError && err.status === HTTP_UNAUTHORIZED) {
+      return null;
+    }
+    throw err;
+  }
 }

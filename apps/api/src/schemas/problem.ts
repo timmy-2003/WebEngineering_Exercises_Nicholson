@@ -18,14 +18,24 @@ export const Problem = z
 export type Problem = z.infer<typeof Problem>;
 
 const HTTP_BAD_REQUEST = 400;
+const HTTP_UNAUTHORIZED = 401;
+const HTTP_FORBIDDEN = 403;
 const HTTP_NOT_FOUND = 404;
+const HTTP_CONFLICT = 409;
+const HTTP_PAYLOAD_TOO_LARGE = 413;
+const HTTP_TOO_MANY_REQUESTS = 429;
 const HTTP_UNSUPPORTED_MEDIA_TYPE = 415;
 const HTTP_INTERNAL_SERVER_ERROR = 500;
 const HTTP_SERVICE_UNAVAILABLE = 503;
 
 const PROBLEM_RESPONSES = {
   validation: [HTTP_BAD_REQUEST, 'Invalid request (validation)'],
+  unauthenticated: [HTTP_UNAUTHORIZED, 'Not logged in'],
+  forbidden: [HTTP_FORBIDDEN, 'Logged in, but not allowed'],
   'not-found': [HTTP_NOT_FOUND, 'Resource not found'],
+  conflict: [HTTP_CONFLICT, 'The e-mail address is already registered'],
+  'payload-too-large': [HTTP_PAYLOAD_TOO_LARGE, 'Body larger than 16 KiB'],
+  'rate-limited': [HTTP_TOO_MANY_REQUESTS, 'Too many requests'],
   'unsupported-media-type': [
     HTTP_UNSUPPORTED_MEDIA_TYPE,
     'Body is not application/json',

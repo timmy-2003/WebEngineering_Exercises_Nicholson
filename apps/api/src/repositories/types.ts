@@ -1,5 +1,29 @@
 import type { Bear, BearDetail } from '../schemas/bear.js';
+import type { Actor } from '../auth/policy.js';
 import type { Comment } from '../schemas/comment.js';
+
+export type Role = 'user' | 'moderator';
+
+export interface User {
+  id: string;
+  email: string;
+  passwordHash: string;
+  role: Role;
+  createdAt: string;
+}
+
+export interface NewUserRecord {
+  email: string;
+  passwordHash: string;
+  role?: Role;
+}
+
+export interface UserRepository {
+  /** Rejects with ConflictError if the e-mail is already registered. */
+  create: (input: NewUserRecord) => Promise<User>;
+  findByEmail: (email: string) => Promise<User | null>;
+  findById: (id: string) => Promise<User | null>;
+}
 
 export interface BearRepository {
   /** `q` filters by name (case-insensitive substring). */
@@ -10,6 +34,8 @@ export interface BearRepository {
 
 export interface NewCommentRecord {
   bearId: string;
+  /** Null only for comments from before login (and test setup). */
+  authorId: string | null;
   author: string;
   text: string;
 }
@@ -39,13 +65,15 @@ export interface CommentRepository {
   ) => Promise<Comment | null>;
   /** Rejects with NotFoundError if the bear does not exist. */
   create: (input: NewCommentRecord) => Promise<Comment>;
-  delete: (id: string) => Promise<boolean>;
+  /** Ownership is part of the WHERE: deletes only the actor's own row, any row for a moderator. */
+  delete: (id: string, actor: Actor) => Promise<boolean>;
   update: (id: string, patch: ReportPatch) => Promise<Comment | null>;
 }
 
 export interface Repos {
   bears: BearRepository;
   comments: CommentRepository;
+  users: UserRepository;
   /** Runs `work` in one database transaction; the service decides where it starts and ends. */
   transaction: <T>(work: (tx: Repos) => Promise<T>) => Promise<T>;
 }

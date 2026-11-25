@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { NotFoundError } from '../errors.js';
+import { ConflictError, NotFoundError } from '../errors.js';
 import type { BearDetail } from '../schemas/bear.js';
 import type { Comment } from '../schemas/comment.js';
 import { decodeCursor, toPage, type CommentKey } from './cursor.js';
-import type { Repos } from './types.js';
+import type { Repos, User } from './types.js';
 
 // (createdAt, id) compared like the database's row comparison.
 function isBefore(row: CommentKey, key: CommentKey): boolean {
@@ -22,6 +22,7 @@ export function createMemoryRepos(
 ): Repos {
   const bears = new Map((options.bears ?? []).map((bear) => [bear.id, bear]));
   const comments = new Map<string, Comment>();
+  const users = new Map<string, User>();
 
   // Real clocks repeat milliseconds; keep creation order visible in createdAt.
   let lastMs = 0;
@@ -87,8 +88,11 @@ export function createMemoryRepos(
         comments.set(comment.id, comment);
         return await Promise.resolve(comment);
       },
-      async delete(id) {
-        return await Promise.resolve(comments.delete(id));
+      async delete(id, actor) {
+        const comment = comments.get(id);
+        const allowed =
+          actor.role === 'moderator' || comment?.authorId === actor.id;
+        return await Promise.resolve(allowed && comments.delete(id));
       },
       async update(id, patch) {
         const comment = comments.get(id);
@@ -98,6 +102,31 @@ export function createMemoryRepos(
         const updated = { ...comment, ...patch };
         comments.set(id, updated);
         return await Promise.resolve(updated);
+      },
+    },
+
+    users: {
+      async create({ email, passwordHash, role = 'user' }) {
+        if ([...users.values()].some((user) => user.email === email)) {
+          throw new ConflictError('This e-mail address is already registered.');
+        }
+        const user: User = {
+          id: randomUUID(),
+          email,
+          passwordHash,
+          role,
+          createdAt: now().toISOString(),
+        };
+        users.set(user.id, user);
+        return await Promise.resolve(user);
+      },
+      async findByEmail(email) {
+        return await Promise.resolve(
+          [...users.values()].find((user) => user.email === email) ?? null
+        );
+      },
+      async findById(id) {
+        return await Promise.resolve(users.get(id) ?? null);
       },
     },
 

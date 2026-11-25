@@ -22,6 +22,20 @@
       "when": 1795092523894,
       "tag": "0002_report_count",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1795383797249,
+      "tag": "0003_users_sessions",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795384192640,
+      "tag": "0004_comment_author_id",
+      "breakpoints": true
     }
   ]
 }

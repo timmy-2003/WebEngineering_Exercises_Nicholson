@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  inject,
   input,
   linkedSignal,
   resource,
@@ -14,6 +15,7 @@ import {
   postComment,
   userMessage,
 } from '../api/api-client';
+import { AuthStore } from '../auth/auth-store';
 import { Highlight } from '../search/highlight';
 import type { Comment, CommentDraft } from './comment';
 import { CommentForm } from './comment-form';
@@ -40,7 +42,11 @@ const HTTP_NOT_FOUND = 404;
       @if (visible()) {
         <div class="comment-wrapper" id="comment-wrapper">
           <font size="6">Add comment</font>
-          <app-comment-form [save]="save" />
+          @if (auth.me()) {
+            <app-comment-form [save]="save" />
+          } @else {
+            <p>Log in to add a comment.</p>
+          }
 
           <font size="6"
             ><app-highlight text="Comments" [query]="query()"
@@ -59,6 +65,7 @@ const HTTP_NOT_FOUND = 404;
               <app-comment-list
                 [comments]="comments()"
                 [query]="query()"
+                [me]="auth.me()"
                 (deleteRequested)="remove($event)"
               />
               @if (nextCursor() !== null) {
@@ -82,6 +89,7 @@ export class CommentSection {
   readonly bearId = input.required<string>();
   readonly query = input('');
 
+  protected readonly auth = inject(AuthStore);
   protected readonly visible = signal(false);
   protected readonly actionError = signal<string | null>(null);
 

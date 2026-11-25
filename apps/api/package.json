@@ -19,7 +19,8 @@
     "db:seed": "tsx --env-file-if-exists=../../.env src/scripts/seed.ts",
     "db:seed:comments": "tsx --env-file-if-exists=../../.env src/scripts/seed-comments.ts",
     "db:explain": "tsx --env-file-if-exists=../../.env src/scripts/explain.ts",
-    "db:storm": "tsx src/scripts/report-storm.ts"
+    "db:storm": "tsx src/scripts/report-storm.ts",
+    "attack:login": "tsx src/scripts/brute-force.ts"
   },
   "devDependencies": {
     "@types/node": "^24.19.2",
@@ -31,9 +32,14 @@
     "vitest": "^5.1.0"
   },
   "dependencies": {
+    "@fastify/cookie": "^11.1.5",
     "@fastify/cors": "^11.4.1",
+    "@fastify/helmet": "^13.2.0",
+    "@fastify/rate-limit": "^11.3.0",
+    "@fastify/session": "^11.2.1",
     "@fastify/swagger": "^9.9.3",
     "@fastify/swagger-ui": "^6.1.3",
+    "argon2": "^0.45.2",
     "drizzle-orm": "^0.45.4",
     "fastify": "^5.12.8",
     "fastify-plugin": "^5.1.0",

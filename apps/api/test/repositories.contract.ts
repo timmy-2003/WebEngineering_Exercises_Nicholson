@@ -62,12 +62,14 @@ export function describeRepos(name: string, make: MakeRepos): void {
 
       const created = await comments.create({
         bearId: 'ursus-arctos',
+        authorId: null,
         author: 'Ada',
         text: 'Hi',
       });
 
       expect(Comment.parse(created)).toMatchObject({
         bearId: 'ursus-arctos',
+        authorId: null,
         author: 'Ada',
         text: 'Hi',
       });
@@ -84,7 +86,12 @@ export function describeRepos(name: string, make: MakeRepos): void {
       const { comments } = await make();
 
       await expect(
-        comments.create({ bearId: 'no-such-bear', author: 'Ada', text: 'x' })
+        comments.create({
+          bearId: 'no-such-bear',
+          authorId: null,
+          author: 'Ada',
+          text: 'x',
+        })
       ).rejects.toBeInstanceOf(NotFoundError);
     });
 
@@ -92,16 +99,19 @@ export function describeRepos(name: string, make: MakeRepos): void {
       const { comments } = await make();
       await comments.create({
         bearId: 'ursus-arctos',
+        authorId: null,
         author: 'Ada',
         text: 'first',
       });
       await comments.create({
         bearId: 'ailuropoda-melanoleuca',
+        authorId: null,
         author: 'Bob',
         text: 'panda',
       });
       await comments.create({
         bearId: 'ursus-arctos',
+        authorId: null,
         author: 'Cy',
         text: 'second',
       });
@@ -123,6 +133,7 @@ export function describeRepos(name: string, make: MakeRepos): void {
           async (_unused, n) =>
             await comments.create({
               bearId: 'ursus-arctos',
+              authorId: null,
               author: 'Ada',
               text: `comment ${n}`,
             })
@@ -154,6 +165,7 @@ export function describeRepos(name: string, make: MakeRepos): void {
       const repos = await make();
       const { id } = await repos.comments.create({
         bearId: 'ursus-arctos',
+        authorId: null,
         author: 'Ada',
         text: 'Hi',
       });
@@ -181,6 +193,7 @@ export function describeRepos(name: string, make: MakeRepos): void {
       const repos = await make();
       const { id } = await repos.comments.create({
         bearId: 'ursus-arctos',
+        authorId: null,
         author: 'Ada',
         text: 'Hi',
       });
@@ -208,17 +221,30 @@ export function describeRepos(name: string, make: MakeRepos): void {
       ).rejects.toBeInstanceOf(InvalidCursorError);
     });
 
-    it('deletes once: true, then false', async () => {
-      const { comments } = await make();
-      const { id } = await comments.create({
+    it('deletes only own rows; a moderator deletes any row once', async () => {
+      const { comments, users } = await make();
+      const ada = await users.create({ email: 'ada@x.org', passwordHash: 'h' });
+      const bob = await users.create({ email: 'bob@x.org', passwordHash: 'h' });
+      const own = await comments.create({
         bearId: 'ursus-arctos',
-        author: 'Ada',
+        authorId: ada.id,
+        author: 'ada',
         text: 'Hi',
       });
+      const legacy = await comments.create({
+        bearId: 'ursus-arctos',
+        authorId: null,
+        author: 'Old',
+        text: 'Hi',
+      });
+      const moderator = { id: UNKNOWN_ID, role: 'moderator' as const };
 
-      expect(await comments.delete(id)).toBe(true);
-      expect(await comments.delete(id)).toBe(false);
-      expect(await comments.findById(id)).toBeNull();
+      expect(await comments.delete(own.id, bob)).toBe(false);
+      expect(await comments.delete(legacy.id, ada)).toBe(false);
+      expect(await comments.delete(own.id, ada)).toBe(true);
+      expect(await comments.delete(legacy.id, moderator)).toBe(true);
+      expect(await comments.delete(legacy.id, moderator)).toBe(false);
+      expect(await comments.findById(own.id)).toBeNull();
     });
   });
 }

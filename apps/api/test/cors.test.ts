@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { testApp } from './helpers.js';
+import { createMemoryRepos } from '../src/repositories/memory.js';
+import { createUser, login, testApp, testBears } from './helpers.js';
 import { loadEnv } from '../src/schemas/env.js';
 
 const ALLOWED = 'http://localhost:4173';
@@ -13,8 +14,14 @@ const COMMENT_URL = '/api/comments/0b7c3c3e-8f7a-4d4e-9a39-2f0e5b8f6a10';
 let app: FastifyInstance;
 
 beforeEach(async () => {
-  app = await testApp({ env });
+  const repos = createMemoryRepos({ bears: testBears });
+  await createUser(repos, 'ada@x.org');
+  app = await testApp({ env, repos });
 });
+
+async function loginAda(): Promise<string> {
+  return await login(app, 'ada@x.org');
+}
 
 afterEach(async () => {
   await app.close();
@@ -72,8 +79,8 @@ describe('CORS', () => {
     const res = await app.inject({
       method: 'POST',
       url: '/api/bears/ursus-arctos/comments',
-      headers: { origin: ALLOWED },
-      payload: { author: 'Ada', text: 'Hi' },
+      headers: { origin: ALLOWED, cookie: await loginAda() },
+      payload: { text: 'Hi' },
     });
 
     expect(res.statusCode).toBe(201);

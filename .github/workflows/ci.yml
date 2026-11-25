@@ -100,12 +100,31 @@ jobs:
       - name: Test (API)
         run: npm test
 
+  secrets:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (full history)
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   docker:
     name: Docker images
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      # compose requires SESSION_SECRET and SEED_MODERATOR_PASSWORD even for a build;
+      # the placeholders from .env.example are enough here.
+      - name: Placeholder .env
+        run: cp .env.example .env
 
       - name: Build both images (compose)
         run: docker compose build

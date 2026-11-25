@@ -31,6 +31,11 @@ services:
       LOG_FORMAT: ${LOG_FORMAT:-pretty}
       DATABASE_URL: postgres://${POSTGRES_USER:-bears}:${POSTGRES_PASSWORD:-bears}@db:5432/${POSTGRES_DB:-bears}
       MIGRATE_ON_START: 'true'
+      # No TLS in compose: a Secure cookie would not be saved over plain http
+      # (@fastify/session skips it), so login would silently fail. Production runs behind TLS.
+      NODE_ENV: development
+      # Required: copy .env.example to .env and generate a value.
+      SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET in .env (see .env.example)}
       # naive = lost-update demo (Task 5), locked = SELECT … FOR UPDATE
       REPORT_MODE: ${REPORT_MODE:-locked}
     ports:
@@ -45,6 +50,7 @@ services:
       dockerfile: apps/api/Dockerfile
     command: ['node', 'dist/scripts/seed.js']
     environment:
+      SEED_MODERATOR_PASSWORD: ${SEED_MODERATOR_PASSWORD:?set SEED_MODERATOR_PASSWORD in .env (see .env.example)}
       WIKIPEDIA_BASE_URL: ${WIKIPEDIA_BASE_URL:-https://en.wikipedia.org}
       USER_AGENT: ${USER_AGENT:-BearApp/0.1 (Web Engineering course playground)}
       UPSTREAM_TIMEOUT_MS: ${UPSTREAM_TIMEOUT_MS:-5000}

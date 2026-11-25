@@ -1,4 +1,5 @@
 import { buildApp } from './app.js';
+import { PgSessionStore } from './auth/session-store.js';
 import { createDatabase } from './db/database.js';
 import { createDrizzleRepos } from './repositories/drizzle.js';
 import { loggerOptions } from './plugins/request-logging.js';
@@ -11,6 +12,7 @@ const app = await buildApp({
   logger: loggerOptions(env.LOG_FORMAT),
   repos: createDrizzleRepos(database.db),
   ping: database.ping,
+  sessionStore: new PgSessionStore(database.db),
 });
 database.onIdleClientError((err) => {
   app.log.error({ err }, 'idle database client failed');

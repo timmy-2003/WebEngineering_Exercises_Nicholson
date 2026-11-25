@@ -1,17 +1,23 @@
 import { NotFoundError } from '../errors.js';
-import type { CommentPage, Page, Repos } from '../repositories/types.js';
+import type { Actor } from '../auth/policy.js';
+import type { CommentPage, Page, Repos, User } from '../repositories/types.js';
 import type { Env } from '../schemas/env.js';
 import type { Comment, NewComment } from '../schemas/comment.js';
 
 export interface CommentService {
   list: (bearId: string, page: Page) => Promise<CommentPage>;
   get: (commentId: string) => Promise<Comment>;
-  create: (bearId: string, input: NewComment) => Promise<Comment>;
-  remove: (commentId: string) => Promise<void>;
+  create: (bearId: string, input: NewComment, author: User) => Promise<Comment>;
+  remove: (commentId: string, actor: Actor) => Promise<void>;
   report: (commentId: string) => Promise<Comment>;
 }
 
 const HIDE_AFTER_REPORTS = 3;
+const MAX_AUTHOR_LENGTH = 80;
+
+function displayName(email: string): string {
+  return (email.split('@')[0] ?? email).slice(0, MAX_AUTHOR_LENGTH);
+}
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -61,12 +67,18 @@ export function createCommentService(
       return comment;
     },
 
-    async create(bearId, input) {
-      return await comments.create({ bearId, ...input });
+    async create(bearId, input, author) {
+      return await comments.create({
+        bearId,
+        authorId: author.id,
+        // Display name: the part before the @, so no e-mail address is public.
+        author: displayName(author.email),
+        ...input,
+      });
     },
 
-    async remove(commentId) {
-      if (!(await comments.delete(commentId))) {
+    async remove(commentId, actor) {
+      if (!(await comments.delete(commentId, actor))) {
         throw new NotFoundError('comment', commentId);
       }
     },

@@ -23,6 +23,7 @@ The project introduces a lot of code smells for you to tackle. **Let's get codin
 - [2nd Playground](#2-dependency--and-build-management-playground): 28.09.2026
 - [3rd Playground](#3-migrate-to-a-frontend-framework): 04.10.2026
 - [4th Playground](#4-http-api-design-and-the-bff): 12.11.2026
+- [6th Playground](#6-authentication-authorisation-and-web-security): 25.11.2026
 - other Playgrounds TBA by Thomas Berger
 
 ## Features
@@ -1137,6 +1138,271 @@ version column.
 >   fastest, but only for logic that fits into SQL.
 > - **Optimistic** (`version` column, `UPDATE … WHERE version = $read`): no locks; on conflict 0 rows change and the
 >   client retries. Good when conflicts are rare, bad under a storm like this.
+
+---
+
+## 6. Authentication, Authorisation and Web Security
+
+Users register and log in; the API keeps a server-side session in PostgreSQL and sends only a random id in an HttpOnly
+cookie (`sid`). Only logged-in users comment; only the author or a moderator deletes. The API sends security headers,
+rate-limits login and register, and reads its secrets only from the environment.
+
+**Run it**
+
+| Command                                                       | What it does                                                            |
+| ------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `cp .env.example .env`, then set `SESSION_SECRET` (32+ chars) | required first: compose refuses to start without `SESSION_SECRET`       |
+| and `SEED_MODERATOR_PASSWORD` (12+ chars)                     | the `seed` service creates `moderator@bears.example` with this password |
+| `docker compose up --build`                                   | db, api (migrations on start), seed (bears + moderator), web on `:8080` |
+| `npm run dev`                                                 | API + web with hot reload against the compose database (reads `.env`)   |
+| `npm run demo:matrix` (bash, `SEED_MODERATOR_PASSWORD` set)   | curl matrix for `DELETE /api/comments/:id` (Task 3)                     |
+| `npm run attack:login`                                        | 15 wrong logins against `:3000`: 401 ten times, then 429 (Task 4)       |
+| `npm test -w apps/api -- attacks`                             | the attack test (Task 5)                                                |
+
+New endpoints: `POST /api/auth/register` (201), `POST /api/auth/login` (200 + cookie), `POST /api/auth/logout` (204),
+`GET /api/auth/me` (200 or 401). `POST /api/bears/:id/comments` now needs a login and takes only `{ "text": … }`.
+
+### Tasks
+
+#### Task 1: Users and password storage
+
+`users` table via migration (`id` uuid, `email` UNIQUE, `password_hash`, `role` `'user' | 'moderator'` with a CHECK,
+`created_at`). `POST /api/auth/register` validates with zod: e-mail trimmed and lower-cased, then `z.email()`; password
+`min(12).max(128)`, no composition rules; `.strict()`, so a `role` in the body is a 400. The password is hashed with
+argon2id (`m=64 MiB, t=3, p=4`, RFC 9106) and only the PHC string is stored. A duplicate e-mail is a 409 Problem, raised
+from the UNIQUE constraint (no SELECT before the INSERT, so no race).
+
+```
+$ psql -c "SELECT email, password_hash FROM users"
+ ada@example.org | $argon2id$v=19$m=65536,t=3,p=4$93bE0fVjQ…
+```
+
+**Theory question:** Why hash instead of encrypt, what do salt and work factor do, and why is a deliberately slow hash a
+feature? Why does NIST SP 800-63B prefer length over composition rules? What is the trade-off between a clear 409 and
+user enumeration?
+
+> **Answer:**
+>
+> Encryption can be reversed by anyone who has the key, and the key sits on the same server as the database. A hash is
+> one-way: the server only needs to check a password again, never to read it back, so a stolen database contains no
+> passwords. The **salt** is random per password and stored with the hash: the same password gives different hashes, so
+> precomputed (rainbow) tables are useless and every hash has to be attacked on its own. The **work factor** (time and,
+> for argon2id, memory) makes each guess expensive. Slow is a feature because of the asymmetry: a login costs us one
+> hash per login, about 100 ms; an attacker with a dump needs billions of guesses. With SHA-256 a GPU does billions per
+> second, with argon2id at 64 MiB a few dozen, and memory-hardness takes away most of the GPU advantage.
+>
+> NIST prefers length because composition rules make people predictable (`Password1!`) without adding much entropy,
+> while a long passphrase is both strong and memorable. Rules also block password managers and lead to written-down
+> passwords. So: at least 12 here (15 is NIST's minimum for single-factor), no composition rules, a blocklist in a real
+> system.
+>
+> A clear 409 tells a legitimate user what is wrong ("already registered, log in instead"), but it also lets anyone test
+> whether an e-mail address has an account (enumeration). The alternative is a neutral "check your inbox" and an e-mail
+> in both cases, which needs e-mail sending. We accept the 409 and limit the damage with the register rate limit (Task
+> 4); login itself does not leak (same 401 and same timing for unknown e-mail and wrong password).
+
+#### Task 2: Login and session, with a written decision
+
+`POST /api/auth/login` verifies the password, calls `session.regenerate()` (a new session generation, so an old or
+planted cookie no longer matches: no session fixation) and stores `userId` in the session. `@fastify/session` keeps the
+session in the `sessions` table (`PgSessionStore`: `sid`, `sess` jsonb, `expire`). Cookie: `sid`, `HttpOnly`,
+`SameSite=Lax`, `Path=/`, 8 h idle timeout (rolling: every request with the cookie extends it), `Secure` when
+`NODE_ENV=production`. `requireAuth` (preHandler) turns the cookie into `req.user`, otherwise 401. Logout destroys the
+session row and clears the cookie. The web app shows "Logged in as …" and a logout button.
+
+```
+login          → 200, set-cookie: sid=…; Path=/; Expires=…; HttpOnly; SameSite=Lax
+GET /me        → 200 {"email":"ada@example.org","role":"user",…}      (sessions: 1 row)
+logout         → 204                                                   (sessions: 0 rows)
+GET /me (same) → 401 Problem …/unauthenticated
+```
+
+**ADR 1: Server-side sessions instead of JWT**
+
+- **Context:** The browser app talks only to its own API (BFF, same origin through the proxy). Logout must work at once,
+  and the browser must not hold a readable credential.
+- **Options:** (1) session id in an HttpOnly cookie, session in PostgreSQL; (2) JWT in an HttpOnly cookie with short
+  expiry, refresh and a blocklist; (3) JWT in `localStorage`.
+- **Decision:** Option 1, with `@fastify/session` and a small PostgreSQL store.
+- **Consequences:** Logout, "log out everywhere" and a role change take effect immediately (a DELETE). Every request
+  with the cookie costs a few indexed queries (session, user, and the rolling expiry update). The cookie is small
+  (random id, signed). We need a cleanup job for expired rows (later playground). `Secure` needs TLS: over plain http
+  `@fastify/session` does not save the session at all, so compose runs with `NODE_ENV=development`. Production needs a
+  TLS proxy **and** Fastify's `trustProxy` set to that proxy, otherwise the API still sees http (and every user gets the
+  proxy's IP). Option 3 is ruled out: any XSS could read and exfiltrate the token.
+
+**Theory question:** Compare session cookies and JWTs regarding revocation, statelessness, size and storage in the
+browser. What does an XSS attacker get in each case, and how does SameSite relate to CSRF?
+
+> **Answer:**
+>
+> |                 | Session cookie                      | JWT                                                                                                         |
+> | --------------- | ----------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+> | Revocation      | delete the row, effective at once   | valid until `exp`; needs a blocklist (state again) or short lifetimes + refresh                             |
+> | Statelessness   | server needs a store                | verify with the key only; but rate limits, revocation and audit still need state                            |
+> | Size            | ~100 bytes (an id)                  | 600 bytes to several KB on every request, cookies max 4 KB                                                  |
+> | Browser storage | HttpOnly cookie, not readable by JS | `localStorage` (readable by JS), memory (lost on reload) or an HttpOnly cookie (then it is a session again) |
+>
+> XSS with a token in `localStorage`: the script reads it and sends it away; the attacker uses it from anywhere until it
+> expires. XSS with an HttpOnly cookie: the script cannot read the cookie, but it can send requests as the user while
+> the tab is open. Neither is XSS-proof; the HttpOnly cookie limits the damage to the session and the open tab.
+>
+> CSRF is the other side of cookies: a foreign page makes the browser send a request, and the browser attaches the
+> cookie by itself. `SameSite=Lax` stops the cookie on cross-site POST/DELETE (only top-level GET navigations carry it),
+> so a forged form post arrives without a session and gets 401. It is the baseline, not the whole answer: we also never
+> change state on GET, accept only JSON bodies (a form cannot send `application/json`, and a cross-site `fetch` with it
+> needs a preflight that our CORS allow-list rejects), and a form-encoded body is a 415.
+
+#### Task 3: Authorisation for comments
+
+Migration `0004`: `comments.author_id` (FK to `users`, `ON DELETE SET NULL`). Comments from before login keep
+`author_id = NULL`; only moderators can delete them. Creating requires a login (401); the server takes the author from
+the session (`author` = e-mail before the `@`), never from the body. The rule lives in one pure function,
+`src/auth/policy.ts` (`can(actor, action, subject)`), applied by one preHandler factory, `authorize(action, load)`,
+after `requireAuth`. The repository repeats the ownership rule inside the statement:
+`DELETE FROM comments WHERE id = $1 AND author_id = $2` (no author condition for moderators). The seed creates
+`moderator@bears.example`. The UI shows the delete button only for the author or a moderator.
+
+```
+$ npm run demo:matrix
+anonymous  → 401
+author     → 204
+other user → 403
+moderator  → 204
+```
+
+**Theory question:** Authentication versus authorisation, 401 versus 403. Explain RBAC and ownership checks, what an
+IDOR vulnerability is (OWASP A01 Broken Access Control) and why hiding a button in the client is not a security control.
+
+> **Answer:**
+>
+> Authentication answers "who are you?" (the session gives us `req.user`); authorisation answers "may you do this?" (the
+> policy). **401** means not authenticated: no or an expired session, so the client should log in and retry. **403**
+> means authenticated but not allowed: retrying with the same identity will not help. The order of the preHandlers
+> matters: `requireAuth` first, otherwise an anonymous caller would get 403.
+>
+> **RBAC** decides by role: a moderator may delete any comment. An **ownership check** decides by the relation between
+> user and resource: you may delete your own comment. We combine both in `can()`, deny by default (unknown action,
+> missing subject, comment without author → 403), and repeat ownership in the `WHERE` so the database answers "not found
+> or not yours" in one statement.
+>
+> **IDOR** (insecure direct object reference): the id in `DELETE /api/comments/<id>` points directly at a row. If the
+> server only checks "is logged in" and not "is it yours", any user deletes anyone's comment by changing the id. UUIDs
+> make guessing harder but are no access control; ids leak through lists and URLs.
+>
+> The hidden button is UX, not security: the server cannot see it. Anyone can send the request with curl and their own
+> cookie, replay it from the network tab, or set `role` to `moderator` in the app state in DevTools. The matrix above
+> holds because the check runs on the server; the UI only hides the button where the call would fail.
+
+#### Task 4: Harden the API
+
+`src/plugins/security.ts`: `@fastify/helmet` (CSP from the slides plus helmet's defaults), `@fastify/cors` with the
+allow-list from `CORS_ORIGINS` and `credentials: true`, `@fastify/rate-limit` on login (10 per minute per IP and e-mail,
+in `preHandler` so the key sees the body) and register (10 per minute per IP), answered with a 429 Problem and
+`Retry-After`. `bodyLimit` 16 KiB (413 before any schema runs). zod on params, query, body (`.strict()`) and the
+environment. Swagger UI only outside production. Secrets only from the environment: `.env` is ignored, `.env.example`
+has `change-me` placeholders, compose refuses to start without `SESSION_SECRET`, and a CI job runs gitleaks over the
+full history.
+
+```
+$ npm run attack:login
+attempt 1 → 401
+…
+attempt 10 → 401
+attempt 11 → 429 (retry-after: 59 s)
+…
+attempt 15 → 429 (retry-after: 59 s)
+
+$ curl -sI localhost:3000/api/bears
+Content-Security-Policy: default-src 'self';base-uri 'self';…;frame-ancestors 'none';img-src 'self' https://upload.wikimedia.org;object-src 'none';script-src 'self';…;connect-src 'self'
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Resource-Policy: same-origin
+Referrer-Policy: no-referrer
+Strict-Transport-Security: max-age=31536000; includeSubDomains
+X-Content-Type-Options: nosniff
+X-Frame-Options: SAMEORIGIN
+X-XSS-Protection: 0
+```
+
+**Theory question:** Map your measures to the OWASP Top 10: which items do they address? Explain token bucket versus
+fixed window rate limiting, and what "defence in depth" means for this API.
+
+> **Answer:**
+>
+> | Measure                                                                                  | OWASP Top 10:2025                                |
+> | ---------------------------------------------------------------------------------------- | ------------------------------------------------ |
+> | policy + `WHERE author_id`, `.strict()` schemas (no `role` in the body), CORS allow-list | A01 Broken Access Control                        |
+> | helmet headers, no Swagger UI in production, no stack traces in 500s, no default secret  | A02 Security Misconfiguration                    |
+> | lockfile + `npm ci` in CI and Docker                                                     | A03 Software Supply Chain Failures               |
+> | argon2id, random session ids, secrets from env, gitleaks in CI                           | A04 Cryptographic Failures                       |
+> | parameterised queries (Drizzle), zod allow-lists, CSP                                    | A05 Injection                                    |
+> | rate limit on login/register, same 401 for unknown e-mail and wrong password             | A06 Insecure Design, A07 Authentication Failures |
+> | HttpOnly/SameSite cookie, `regenerate()` on login, logout deletes the session            | A07 Authentication Failures                      |
+>
+> **Fixed window:** a counter per key that resets every window. Simple and constant memory (what `@fastify/rate-limit`
+> does), but at the boundary an attacker gets 10 at the end of one minute and 10 at the start of the next: 20 in two
+> seconds. **Token bucket:** a bucket of size b refills at rate r; each request takes a token, an empty bucket
+> means 429. It allows bursts up to b but keeps the average at r, without the boundary effect.
+>
+> **Defence in depth** means several independent layers, so one mistake does not open the system: the parser limit (16
+> KiB), zod (shape and size), the policy (401/403), the ownership condition in SQL (still holds if the policy is
+> skipped, see Task 5), SameSite + JSON-only + CORS against CSRF, Angular's escaping plus CSP against XSS, HttpOnly so a
+> successful XSS cannot steal the cookie, and the rate limit against brute force.
+
+#### Task 5: Security review and one attack test
+
+**Security review** (three risks from the OWASP Top 10:2025):
+
+**A01 Broken Access Control.** _How it applies:_ comments are addressed by id (`DELETE /api/comments/:id`), so IDOR is
+the obvious attack; mass assignment (`role` in the register body) and a missing check on a new route are the others.
+_Mitigation:_ `src/auth/policy.ts` + `authorize()` on every protected route, ownership again in the repository's
+`WHERE`, `.strict()` schemas, the role only set by the server. _Residual risk:_ every new route has to remember the
+preHandler (nothing enforces it for the whole prefix); legacy comments without author can only be removed by moderators;
+the report endpoint is open to anonymous users and can be abused to hide comments (three reports).
+
+**A07 Authentication Failures.** _How it applies:_ the login is reachable by anyone; brute force, credential stuffing,
+session fixation and stolen cookies are the threats. _Mitigation:_ argon2id, rate limit per IP and e-mail, the same 401
+and timing for unknown e-mail and wrong password, `regenerate()` on login, HttpOnly + SameSite=Lax cookie, server-side
+logout. _Residual risk:_ the rate-limit counter lives in memory per instance (several instances need Redis) and behind
+nginx all users share the proxy's IP (`trustProxy` is not set, so it is not spoofable on `:3000` either): the register
+limit is shared, and on `:8080` the login key becomes the e-mail alone, so anyone can lock a chosen account out for one
+minute; no breach-list check of passwords and no MFA; without TLS (compose) the cookie is not `Secure`; expired session
+rows are not cleaned up yet.
+
+**A05 Injection (SQL and stored XSS).** _How it applies:_ `?q=` goes into a LIKE query, and comment text is stored and
+shown to every reader. _Mitigation:_ Drizzle sends values as parameters (`ILIKE $1`), LIKE wildcards are escaped, the
+sort/cursor inputs are allow-listed; comment text is stored as text and rendered with Angular's `{{ }}` interpolation,
+which escapes HTML (no `innerHTML` or `bypassSecurityTrust…` in `apps/web`); the API sends a CSP and `nosniff`.
+_Residual risk:_ a future `sql.raw` or `innerHTML` reintroduces the bug; the CSP is set on the API, but nginx does not
+send one for `index.html` yet, so in the browser the second layer is missing for the SPA itself.
+
+**Attack test:** `apps/api/test/attacks/idor.test.ts` (vitest + `fastify.inject()`, runs in CI with `npm test`): Ada
+writes a comment, Bob (logged in, well-formed UUID, valid request) sends `DELETE` with Ada's id → 403, and the comment
+is still there. A second case calls the repository directly as Bob (as if the policy had been forgotten) → `false`, the
+row survives. A third case runs the whole matrix (401, 204, 403, 204). Run it with `npm test -w apps/api -- attacks`.
+With the policy deliberately broken (`can()` returns `allow`), the HTTP cases fail, and the comment still survives
+because the `WHERE author_id` turns the delete into a 404: defence in depth.
+
+**Theory question:** Why do parameterised queries stop SQL injection while input validation alone does not? Where is
+stored XSS mitigated (output encoding in React, Content Security Policy) and what is the server's share of the
+responsibility?
+
+> **Answer:**
+>
+> With a parameterised query the SQL text and the values travel separately: the database parses `… WHERE name ILIKE $1`
+> once, and the value is only ever data, never code, whatever it contains. Validation only shrinks the input. In the
+> slide's handler, `q` is validated (`max(50)`) and then concatenated with `sql.raw`: `' OR 1=1 --` is 11 characters and
+> passes, and so does a `UNION SELECT` on the users table. An allow-list regex without `'` helps, but breaks legitimate
+> names (`O'Neil`) and must be repeated on every path into the database. The one change that makes it safe regardless of
+> `q` is the `sql` tag (a parameter) instead of `sql.raw`.
+>
+> Stored XSS is mitigated where the text is rendered: our frontend is Angular, and `{{ comment.text }}` is escaped like
+> React's `{comment.text}` (`<img onerror=…>` shows as text). The dangerous paths are `[innerHTML]`,
+> `bypassSecurityTrustHtml` and `href` with `javascript:`. The second layer is the Content Security Policy
+> (`script-src 'self'`: no inline scripts, no foreign `connect-src` to send data to). The server's share: store text as
+> text (do not "sanitise" into HTML, that breaks `<3` and misses the next context), enforce size limits, answer with
+> `application/json` and `nosniff` so a response is never interpreted as HTML, send the CSP, and keep the session cookie
+> HttpOnly so a successful XSS cannot steal it.
 
 ---
 

@@ -39,29 +39,29 @@ describe('Problem Details (RFC 9457)', () => {
     ).inject({
       method: 'POST',
       url: '/api/bears/ursus-arctos/comments',
-      payload: { author: '', text: 'x' },
+      payload: { text: '  ' },
     });
 
     const problem = expectProblem(res, 400);
     expect(problem.type).toBe(`${PROBLEMS}/validation`);
     expect(problem.errors?.[0]).toEqual({
-      path: 'author',
-      message: 'author must not be empty',
+      path: 'text',
+      message: 'text must not be empty',
     });
   });
 
-  it('400 with a readable message for an over-long author', async () => {
+  it('400 with a readable message for an over-long text', async () => {
     const res = await (
       await start()
     ).inject({
       method: 'POST',
       url: '/api/bears/ursus-arctos/comments',
-      payload: { author: 'a'.repeat(81), text: 'x' },
+      payload: { text: 'x'.repeat(2001) },
     });
 
     expect(expectProblem(res, 400).errors?.[0]).toEqual({
-      path: 'author',
-      message: 'author must be at most 80 characters',
+      path: 'text',
+      message: 'text must be at most 2000 characters',
     });
   });
 

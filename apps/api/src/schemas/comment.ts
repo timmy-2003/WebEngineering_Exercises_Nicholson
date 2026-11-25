@@ -6,25 +6,26 @@ const MAX_TEXT_LENGTH = 2000;
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
 
-export const NewComment = z.object({
-  author: z
-    .string()
-    .trim()
-    .min(1, 'author must not be empty')
-    .max(
-      MAX_AUTHOR_LENGTH,
-      `author must be at most ${MAX_AUTHOR_LENGTH} characters`
-    ),
-  text: z
-    .string()
-    .trim()
-    .min(1, 'text must not be empty')
-    .max(MAX_TEXT_LENGTH, `text must be at most ${MAX_TEXT_LENGTH} characters`),
-});
+// The author comes from the session, never from the body (`.strict()`).
+export const NewComment = z
+  .object({
+    text: z
+      .string()
+      .trim()
+      .min(1, 'text must not be empty')
+      .max(
+        MAX_TEXT_LENGTH,
+        `text must be at most ${MAX_TEXT_LENGTH} characters`
+      ),
+  })
+  .strict();
 export type NewComment = z.infer<typeof NewComment>;
 
-export const Comment = NewComment.extend({
+export const Comment = z.object({
   id: z.uuid(),
+  authorId: z.uuid().nullable(),
+  author: z.string().min(1).max(MAX_AUTHOR_LENGTH),
+  text: z.string(),
   bearId: BearId,
   createdAt: z.iso.datetime(),
   reportCount: z.number().int().nonnegative(),
@@ -44,7 +45,11 @@ export const CommentListQuery = z.object({
     .min(1)
     .max(MAX_PAGE_SIZE)
     .default(DEFAULT_PAGE_SIZE),
-  cursor: z.string().optional(),
+  // Allow-list: a cursor is base64url.
+  cursor: z
+    .string()
+    .regex(/^[A-Za-z0-9_\-]{1,200}$/v)
+    .optional(),
 });
 
 export const CommentIdParams = z.object({
