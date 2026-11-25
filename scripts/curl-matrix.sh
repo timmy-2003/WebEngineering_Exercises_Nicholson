@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Curl matrix for DELETE /api/comments/:id (Task 3): anonymous 401, author 204, other user 403, moderator 204.
 # Needs the API (default :3000, or API=http://localhost:8080) and the seeded moderator.
-# Usage: SEED_MODERATOR_PASSWORD=... bash scripts/curl-matrix.sh
+# Usage: bash scripts/curl-matrix.sh (reads SEED_MODERATOR_PASSWORD from the repo's .env if present)
+env_file="$(dirname "$0")/../.env"
+[ -f "$env_file" ] && { set -a; . "$env_file"; set +a; }
 API=${API:-http://localhost:3000}
 MOD_PW=${SEED_MODERATOR_PASSWORD:?set SEED_MODERATOR_PASSWORD}
 json='content-type: application/json'
