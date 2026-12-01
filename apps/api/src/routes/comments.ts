@@ -10,6 +10,7 @@ import {
   CommentListQuery,
   NewComment,
 } from '../schemas/comment.js';
+import { CACHE_PRIVATE } from '../plugins/http-cache.js';
 import { problemResponses } from '../schemas/problem.js';
 
 const HTTP_CREATED = 201;
@@ -19,6 +20,7 @@ export const commentRoutes: FastifyPluginCallbackZod = (app, _opts, done) => {
   app.get(
     '/api/bears/:id/comments',
     {
+      config: { httpCache: CACHE_PRIVATE },
       schema: {
         tags: ['comments'],
         summary: 'List the comments of a bear, newest first',
@@ -71,6 +73,7 @@ export const commentRoutes: FastifyPluginCallbackZod = (app, _opts, done) => {
   app.get(
     '/api/comments/:commentId',
     {
+      config: { httpCache: CACHE_PRIVATE },
       schema: {
         tags: ['comments'],
         summary: 'Get one comment',

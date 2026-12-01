@@ -70,8 +70,64 @@ export interface CommentRepository {
   update: (id: string, patch: ReportPatch) => Promise<Comment | null>;
 }
 
+export type CommentEventType = 'comment.created' | 'comment.deleted';
+
+export interface CommentEvent {
+  bearId: string;
+  seq: number;
+  type: CommentEventType;
+  data: unknown;
+}
+
+export interface CommentEventRepository {
+  /** Next seq for the bear; call inside `transaction` with the comment write. */
+  append: (
+    bearId: string,
+    type: CommentEventType,
+    data: unknown
+  ) => Promise<CommentEvent>;
+  /** Events of one bear with seq greater than `seq`, oldest first. */
+  since: (bearId: string, seq: number) => Promise<CommentEvent[]>;
+  /** 0 if the bear has no events. */
+  latestSeq: (bearId: string) => Promise<number>;
+}
+
+export type JobStatus = 'queued' | 'running' | 'done' | 'dead';
+
+export interface Job {
+  id: number;
+  type: string;
+  payload: unknown;
+  /** Including the current run. */
+  attempts: number;
+}
+
+export interface JobRow extends Job {
+  status: JobStatus;
+  runAt: string;
+  lockedAt: string | null;
+  lastError: string | null;
+}
+
+export const MAX_JOB_ATTEMPTS = 3;
+
+export interface JobRepository {
+  /** Call inside `transaction` with the write that needs the job. */
+  enqueue: (type: string, payload: unknown) => Promise<number>;
+  /** Oldest due job, now running; null if none. Concurrent claims never share a job. */
+  claim: () => Promise<Job | null>;
+  complete: (id: number) => Promise<void>;
+  /** Back to queued after `retryInMs`, or dead after MAX_JOB_ATTEMPTS. */
+  fail: (id: number, error: string, retryInMs: number) => Promise<JobStatus>;
+  /** Requeues running jobs locked longer than `leaseMs` (their worker died). */
+  releaseExpired: (leaseMs: number) => Promise<number>;
+  find: (id: number) => Promise<JobRow | null>;
+}
+
 export interface Repos {
   bears: BearRepository;
+  events: CommentEventRepository;
+  jobs: JobRepository;
   comments: CommentRepository;
   users: UserRepository;
   /** Runs `work` in one database transaction; the service decides where it starts and ends. */

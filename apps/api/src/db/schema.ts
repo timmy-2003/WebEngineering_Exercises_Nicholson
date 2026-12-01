@@ -1,11 +1,13 @@
 import { sql } from 'drizzle-orm';
 import type { Session } from 'fastify';
 import {
+  bigint,
   check,
   index,
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uuid,
@@ -21,7 +23,25 @@ export const bears = pgTable('bears', {
   fetchedAt: timestamp('fetched_at', { withTimezone: true })
     .notNull()
     .defaultNow(),
+  // Last comment event seq; the UPDATE that bumps it serialises events per bear.
+  eventSeq: integer('event_seq').notNull().default(0),
 });
+
+export const commentEvents = pgTable(
+  'comment_events',
+  {
+    bearId: text('bear_id')
+      .notNull()
+      .references(() => bears.id, { onDelete: 'cascade' }),
+    seq: integer().notNull(),
+    type: text({ enum: ['comment.created', 'comment.deleted'] }).notNull(),
+    payload: jsonb().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.bearId, table.seq] })]
+);
 
 export const comments = pgTable(
   'comments',
@@ -81,6 +101,34 @@ export const users = pgTable(
   },
   (table) => [
     check('users_role_valid', sql`${table.role} IN ('user', 'moderator')`),
+  ]
+);
+
+export const jobs = pgTable(
+  'jobs',
+  {
+    id: bigint({ mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+    type: text().notNull(),
+    payload: jsonb().notNull(),
+    status: text({ enum: ['queued', 'running', 'done', 'dead'] })
+      .notNull()
+      .default('queued'),
+    attempts: integer().notNull().default(0),
+    runAt: timestamp('run_at', { withTimezone: true, precision: 3 })
+      .notNull()
+      .defaultNow(),
+    lockedAt: timestamp('locked_at', { withTimezone: true, precision: 3 }),
+    lastError: text('last_error'),
+  },
+  (table) => [
+    // Only queued rows: the claim query stays fast with millions of done jobs.
+    index('jobs_ready')
+      .on(table.runAt)
+      .where(sql`${table.status} = 'queued'`),
+    check(
+      'jobs_status_valid',
+      sql`${table.status} IN ('queued', 'running', 'done', 'dead')`
+    ),
   ]
 );
 

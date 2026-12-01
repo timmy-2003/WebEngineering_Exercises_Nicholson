@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  effect,
   inject,
   input,
   linkedSignal,
@@ -20,6 +21,7 @@ import { Highlight } from '../search/highlight';
 import type { Comment, CommentDraft } from './comment';
 import { CommentForm } from './comment-form';
 import { CommentList } from './comment-list';
+import { subscribeComments } from './comment-stream';
 
 const HTTP_NOT_FOUND = 404;
 
@@ -120,10 +122,39 @@ export class CommentSection {
     this.visible() ? 'Hide comments' : 'Show comments'
   );
 
+  constructor() {
+    effect((onCleanup) => {
+      onCleanup(
+        subscribeComments(this.bearId(), {
+          created: (comment) => {
+            this.addComment(comment);
+          },
+          deleted: (id) => {
+            this.dropComment(id);
+          },
+        })
+      );
+    });
+  }
+
   protected readonly save = async (draft: CommentDraft): Promise<void> => {
-    const created = await postComment(this.bearId(), draft);
-    this.comments.update((comments) => [created, ...comments]);
+    this.addComment(await postComment(this.bearId(), draft));
   };
+
+  // The author's own tab gets its comment twice: from the POST and the stream.
+  private addComment(comment: Comment): void {
+    this.comments.update((comments) =>
+      comments.some((c) => c.id === comment.id)
+        ? comments
+        : [comment, ...comments]
+    );
+  }
+
+  private dropComment(id: string): void {
+    this.comments.update((comments) =>
+      comments.filter((comment) => comment.id !== id)
+    );
+  }
 
   protected async loadMore(): Promise<void> {
     const cursor = this.nextCursor();
@@ -168,8 +199,6 @@ export class CommentSection {
         return;
       }
     }
-    this.comments.update((comments) =>
-      comments.filter((comment) => comment.id !== id)
-    );
+    this.dropComment(id);
   }
 }

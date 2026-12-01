@@ -115,7 +115,7 @@ async function getJson(path: string, signal: AbortSignal): Promise<unknown> {
   return await (await send(path, { signal })).json();
 }
 
-function isComment(value: unknown): value is Comment {
+export function isComment(value: unknown): value is Comment {
   return (
     isObject(value) &&
     typeof value['id'] === 'string' &&

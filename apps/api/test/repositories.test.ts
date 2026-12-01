@@ -33,7 +33,7 @@ describe.skipIf(process.env.TEST_DATABASE_URL === undefined)('postgres', () => {
 
   describeRepos('drizzle', async ({ now } = {}) => {
     await database.db.execute(
-      sql`TRUNCATE bears, comments, users, sessions CASCADE`
+      sql`TRUNCATE bears, comments, users, sessions, jobs CASCADE`
     );
     const repos = createDrizzleRepos(database.db);
     await repos.bears.upsertMany(testBears);

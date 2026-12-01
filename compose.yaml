@@ -63,6 +63,22 @@ services:
       api:
         condition: service_healthy
 
+  worker:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    command: ['node', 'dist/worker.js']
+    environment:
+      LOG_FORMAT: ${LOG_FORMAT:-pretty}
+      DATABASE_URL: postgres://${POSTGRES_USER:-bears}:${POSTGRES_PASSWORD:-bears}@db:5432/${POSTGRES_DB:-bears}
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+    depends_on:
+      # The api applies the migrations, so the jobs table exists.
+      api:
+        condition: service_healthy
+
   web:
     build:
       context: .

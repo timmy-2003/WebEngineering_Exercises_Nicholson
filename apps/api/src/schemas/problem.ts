@@ -26,6 +26,7 @@ const HTTP_PAYLOAD_TOO_LARGE = 413;
 const HTTP_TOO_MANY_REQUESTS = 429;
 const HTTP_UNSUPPORTED_MEDIA_TYPE = 415;
 const HTTP_INTERNAL_SERVER_ERROR = 500;
+const HTTP_BAD_GATEWAY = 502;
 const HTTP_SERVICE_UNAVAILABLE = 503;
 
 const PROBLEM_RESPONSES = {
@@ -41,6 +42,7 @@ const PROBLEM_RESPONSES = {
     'Body is not application/json',
   ],
   internal: [HTTP_INTERNAL_SERVER_ERROR, 'Internal error'],
+  upstream: [HTTP_BAD_GATEWAY, 'Wikipedia could not be reached'],
   'database-unavailable': [
     HTTP_SERVICE_UNAVAILABLE,
     'The database did not answer the readiness query',

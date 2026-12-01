@@ -1,6 +1,13 @@
 import { NotFoundError } from '../errors.js';
 import type { Actor } from '../auth/policy.js';
-import type { CommentPage, Page, Repos, User } from '../repositories/types.js';
+import type { CommentBus } from '../realtime/comment-bus.js';
+import type {
+  CommentEvent,
+  CommentPage,
+  Page,
+  Repos,
+  User,
+} from '../repositories/types.js';
 import type { Env } from '../schemas/env.js';
 import type { Comment, NewComment } from '../schemas/comment.js';
 
@@ -10,6 +17,8 @@ export interface CommentService {
   create: (bearId: string, input: NewComment, author: User) => Promise<Comment>;
   remove: (commentId: string, actor: Actor) => Promise<void>;
   report: (commentId: string) => Promise<Comment>;
+  eventsSince: (bearId: string, seq: number) => Promise<CommentEvent[]>;
+  latestEventSeq: (bearId: string) => Promise<number>;
 }
 
 const HIDE_AFTER_REPORTS = 3;
@@ -48,9 +57,10 @@ async function addReport(
 
 export function createCommentService(
   repos: Repos,
-  reportMode: Env['REPORT_MODE']
+  reportMode: Env['REPORT_MODE'],
+  bus: CommentBus
 ): CommentService {
-  const { bears, comments } = repos;
+  const { bears, comments, events } = repos;
   return {
     async list(bearId, page) {
       if ((await bears.get(bearId)) === null) {
@@ -68,20 +78,41 @@ export function createCommentService(
     },
 
     async create(bearId, input, author) {
-      return await comments.create({
-        bearId,
-        authorId: author.id,
-        // Display name: the part before the @, so no e-mail address is public.
-        author: displayName(author.email),
-        ...input,
+      const [comment, event] = await repos.transaction(async (tx) => {
+        const created = await tx.comments.create({
+          bearId,
+          authorId: author.id,
+          // Display name: the part before the @, so no e-mail address is public.
+          author: displayName(author.email),
+          ...input,
+        });
+        // Same transaction: no lost job, no job for a rolled-back comment.
+        await tx.jobs.enqueue('moderate-comment', { commentId: created.id });
+        return [
+          created,
+          await tx.events.append(bearId, 'comment.created', created),
+        ] as const;
       });
+      // After the commit, so a listener never announces a rolled-back row.
+      bus.emit('comment', event);
+      return comment;
     },
 
     async remove(commentId, actor) {
-      if (!(await comments.delete(commentId, actor))) {
-        throw new NotFoundError('comment', commentId);
-      }
+      const event = await repos.transaction(async (tx) => {
+        const comment = await tx.comments.findById(commentId, { lock: true });
+        if (comment === null || !(await tx.comments.delete(commentId, actor))) {
+          throw new NotFoundError('comment', commentId);
+        }
+        return await tx.events.append(comment.bearId, 'comment.deleted', {
+          id: commentId,
+        });
+      });
+      bus.emit('comment', event);
     },
+
+    eventsSince: async (bearId, seq) => await events.since(bearId, seq),
+    latestEventSeq: async (bearId) => await events.latestSeq(bearId),
 
     async report(commentId) {
       if (reportMode === 'naive') {

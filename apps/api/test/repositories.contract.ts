@@ -247,4 +247,109 @@ export function describeRepos(name: string, make: MakeRepos): void {
       expect(await comments.findById(own.id)).toBeNull();
     });
   });
+
+  describe(`${name}: comment events`, () => {
+    it('appends with a per-bear seq starting at 1', async () => {
+      const repos = await make();
+
+      const seqs = await repos.transaction(async (tx) => [
+        (await tx.events.append('ursus-arctos', 'comment.created', { n: 1 }))
+          .seq,
+        (await tx.events.append('ursus-arctos', 'comment.deleted', { n: 2 }))
+          .seq,
+        (
+          await tx.events.append('ailuropoda-melanoleuca', 'comment.created', {
+            n: 3,
+          })
+        ).seq,
+      ]);
+
+      expect(seqs).toEqual([1, 2, 1]);
+    });
+
+    it('returns events after a seq, in order', async () => {
+      const repos = await make();
+      await repos.transaction(async (tx) => {
+        await tx.events.append('ursus-arctos', 'comment.created', { n: 1 });
+        await tx.events.append('ursus-arctos', 'comment.deleted', { n: 2 });
+      });
+
+      expect(await repos.events.since('ursus-arctos', 1)).toEqual([
+        {
+          bearId: 'ursus-arctos',
+          seq: 2,
+          type: 'comment.deleted',
+          data: { n: 2 },
+        },
+      ]);
+      expect(await repos.events.latestSeq('ursus-arctos')).toBe(2);
+      expect(await repos.events.latestSeq('ailuropoda-melanoleuca')).toBe(0);
+    });
+  });
+
+  describe(`${name}: jobs`, () => {
+    it('claims a queued job once and completes it', async () => {
+      const { jobs } = await make();
+      const id = await jobs.enqueue('test', { n: 1 });
+
+      const job = await jobs.claim();
+
+      expect(job).toEqual({ id, type: 'test', payload: { n: 1 }, attempts: 1 });
+      expect((await jobs.find(id))?.status).toBe('running');
+      expect(await jobs.claim()).toBeNull();
+      await jobs.complete(id);
+      expect((await jobs.find(id))?.status).toBe('done');
+    });
+
+    it('requeues a failure and gives up after three attempts', async () => {
+      const { jobs } = await make();
+      const id = await jobs.enqueue('test', {});
+
+      const statuses = [];
+      for (const attempt of [1, 2, 3]) {
+        // eslint-disable-next-line no-await-in-loop -- attempts are sequential
+        expect((await jobs.claim())?.attempts).toBe(attempt);
+        // eslint-disable-next-line no-await-in-loop -- attempts are sequential
+        statuses.push(await jobs.fail(id, `boom ${attempt}`, 0));
+      }
+
+      expect(statuses).toEqual(['queued', 'queued', 'dead']);
+      expect(await jobs.find(id)).toMatchObject({
+        status: 'dead',
+        attempts: 3,
+        lastError: 'boom 3',
+        lockedAt: null,
+      });
+      expect(await jobs.claim()).toBeNull();
+    });
+
+    it('does not claim a job before its run_at', async () => {
+      const { jobs } = await make();
+      const id = await jobs.enqueue('test', {});
+      await jobs.claim();
+      await jobs.fail(id, 'later', 60_000);
+
+      expect(await jobs.claim()).toBeNull();
+    });
+
+    it('releases a running job whose lease expired', async () => {
+      const { jobs } = await make();
+      const id = await jobs.enqueue('test', {});
+      await jobs.claim();
+
+      expect(await jobs.releaseExpired(60_000)).toBe(0);
+      expect(await jobs.releaseExpired(0)).toBe(1);
+      expect((await jobs.claim())?.id).toBe(id);
+    });
+
+    it('gives concurrent claims different jobs', async () => {
+      const { jobs } = await make();
+      await jobs.enqueue('test', { n: 1 });
+      await jobs.enqueue('test', { n: 2 });
+
+      const claimed = await Promise.all([jobs.claim(), jobs.claim()]);
+
+      expect(new Set(claimed.map((job) => job?.id)).size).toBe(2);
+    });
+  });
 }

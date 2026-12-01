@@ -3,7 +3,13 @@ import { ConflictError, NotFoundError } from '../errors.js';
 import type { BearDetail } from '../schemas/bear.js';
 import type { Comment } from '../schemas/comment.js';
 import { decodeCursor, toPage, type CommentKey } from './cursor.js';
-import type { Repos, User } from './types.js';
+import {
+  MAX_JOB_ATTEMPTS,
+  type CommentEvent,
+  type JobRow,
+  type Repos,
+  type User,
+} from './types.js';
 
 // (createdAt, id) compared like the database's row comparison.
 function isBefore(row: CommentKey, key: CommentKey): boolean {
@@ -23,6 +29,8 @@ export function createMemoryRepos(
   const bears = new Map((options.bears ?? []).map((bear) => [bear.id, bear]));
   const comments = new Map<string, Comment>();
   const users = new Map<string, User>();
+  const events = new Map<string, CommentEvent[]>();
+  const jobs = new Map<number, JobRow>();
 
   // Real clocks repeat milliseconds; keep creation order visible in createdAt.
   let lastMs = 0;
@@ -102,6 +110,97 @@ export function createMemoryRepos(
         const updated = { ...comment, ...patch };
         comments.set(id, updated);
         return await Promise.resolve(updated);
+      },
+    },
+
+    events: {
+      async append(bearId, type, data) {
+        const list = events.get(bearId) ?? [];
+        const event = { bearId, seq: list.length + 1, type, data };
+        events.set(bearId, [...list, event]);
+        return await Promise.resolve(event);
+      },
+      async since(bearId, seq) {
+        return await Promise.resolve(
+          (events.get(bearId) ?? []).filter((event) => event.seq > seq)
+        );
+      },
+      async latestSeq(bearId) {
+        return await Promise.resolve(events.get(bearId)?.length ?? 0);
+      },
+    },
+
+    jobs: {
+      async enqueue(type, payload) {
+        const id = jobs.size + 1;
+        jobs.set(id, {
+          id,
+          type,
+          payload,
+          status: 'queued',
+          attempts: 0,
+          runAt: new Date().toISOString(),
+          lockedAt: null,
+          lastError: null,
+        });
+        return await Promise.resolve(id);
+      },
+      async claim() {
+        const due = new Date().toISOString();
+        const job = [...jobs.values()]
+          .filter((row) => row.status === 'queued' && row.runAt <= due)
+          .sort((a, b) => {
+            const byRunAt = a.runAt.localeCompare(b.runAt);
+            return byRunAt === 0 ? a.id - b.id : byRunAt;
+          })
+          .at(0);
+        if (job === undefined) {
+          return await Promise.resolve(null);
+        }
+        Object.assign(job, {
+          status: 'running',
+          lockedAt: new Date().toISOString(),
+          attempts: job.attempts + 1,
+        });
+        const { id, type, payload, attempts } = job;
+        return await Promise.resolve({ id, type, payload, attempts });
+      },
+      async complete(id) {
+        const job = jobs.get(id);
+        if (job !== undefined) {
+          Object.assign(job, { status: 'done', lockedAt: null });
+        }
+        await Promise.resolve();
+      },
+      async fail(id, error, retryInMs) {
+        const job = jobs.get(id);
+        if (job === undefined) {
+          throw new NotFoundError('job', String(id));
+        }
+        Object.assign(job, {
+          status: job.attempts >= MAX_JOB_ATTEMPTS ? 'dead' : 'queued',
+          runAt: new Date(Date.now() + retryInMs).toISOString(),
+          lockedAt: null,
+          lastError: error,
+        });
+        return await Promise.resolve(job.status);
+      },
+      async releaseExpired(leaseMs) {
+        const cutoff = new Date(Date.now() - leaseMs).toISOString();
+        const expired = [...jobs.values()].filter(
+          (job) =>
+            job.status === 'running' &&
+            job.lockedAt !== null &&
+            job.lockedAt <= cutoff
+        );
+        for (const job of expired) {
+          Object.assign(job, { status: 'queued', lockedAt: null });
+        }
+        return await Promise.resolve(expired.length);
+      },
+      async find(id) {
+        const job = jobs.get(id);
+        return await Promise.resolve(job === undefined ? null : { ...job });
       },
     },
 

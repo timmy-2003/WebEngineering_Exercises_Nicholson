@@ -7,7 +7,7 @@ export interface Actor {
   role: Role;
 }
 
-export type Action = 'comment:create' | 'comment:delete';
+export type Action = 'comment:create' | 'comment:delete' | 'bears:refresh';
 
 export type Verdict = 'allow' | 'unauthenticated' | 'forbidden';
 
@@ -28,5 +28,7 @@ export function can(
       }
       // Ownership; a missing subject or a comment without author is denied.
       return subject?.authorId === actor.id ? 'allow' : 'forbidden'; // 403
+    case 'bears:refresh':
+      return actor.role === 'moderator' ? 'allow' : 'forbidden';
   }
 }

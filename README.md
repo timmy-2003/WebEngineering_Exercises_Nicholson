@@ -1406,6 +1406,213 @@ responsibility?
 
 ---
 
+## 7. Caching, Realtime and Background Jobs
+
+The API answers repeated reads with `304`, keeps the bear list in an in-process cache with request coalescing, and
+pushes new and deleted comments to every open bear page over Server-Sent Events.
+
+**Run it**
+
+| Command                                                         | What it does                                       |
+| --------------------------------------------------------------- | -------------------------------------------------- |
+| `docker compose up --build`                                     | db, api, seed, web on `:8080` (as in Playground 6) |
+| `npm run dev`                                                   | API + web with hot reload against the compose db   |
+| `curl -i localhost:3000/api/bears`                              | `cache-control` and `etag` (Task 1)                |
+| `npx autocannon -c 50 -d 20 http://localhost:3000/api/bears`    | load test (Task 2)                                 |
+| `curl localhost:3000/metrics`                                   | cache hits, misses and loads (Task 2)              |
+| `curl -N localhost:3000/api/bears/ursus-arctos/comments/stream` | live comment events (Task 3)                       |
+
+### Tasks
+
+#### Task 1: HTTP caching with ETags
+
+`src/plugins/http-cache.ts` sets `private, no-store` on every response in `onRequest`. A route opts in with
+`config: { httpCache: … }`; for those, an `onSend` hook hashes the serialised body (SHA-1, base64url) into an `ETag`,
+sets the route's `Cache-Control`, and answers a matching `If-None-Match` (also in a list or as `W/"…"`) with `304` and
+an empty body. Only `200` responses get the route's policy: a `404` for an unknown bear stays `no-store`. For a
+logged-in user a public route answers `private, no-cache`: the session plugin re-sends the `sid` cookie on every
+response, and a shared cache must never store (and hand out) that cookie.
+
+| Route                                                  | `Cache-Control`                                         |
+| ------------------------------------------------------ | ------------------------------------------------------- |
+| `GET /api/bears`, `GET /api/bears/:id`                 | `public, max-age=60, stale-while-revalidate=300` + ETag |
+| `GET /api/bears/:id/comments`, `GET /api/comments/:id` | `private, no-cache` + ETag                              |
+| `GET /api/auth/me`, every POST and DELETE, errors      | `private, no-store`                                     |
+| `GET /api/bears/:id/comments/stream`                   | `no-cache, no-transform`                                |
+
+```
+$ curl -i localhost:3000/api/bears
+HTTP/1.1 200 OK
+cache-control: public, max-age=60, stale-while-revalidate=300
+etag: "BzUW93n6H0Wqf0bt99BRYPfhK3I"
+
+$ curl -i -H 'If-None-Match: "BzUW93n6H0Wqf0bt99BRYPfhK3I"' localhost:3000/api/bears
+HTTP/1.1 304 Not Modified
+etag: "BzUW93n6H0Wqf0bt99BRYPfhK3I"
+content-length: 0
+```
+
+A new comment changes the body of the comment list and therefore its ETag. The hash saves bytes, not work: the query and
+the serialisation still run (Task 2 saves the work).
+
+**Theory question:** Freshness versus validation, private versus public caches, no-store versus no-cache, and what Vary
+is for. Map the client-side strategies from the PWA unit to server headers.
+
+> **Answer:**
+>
+> **Freshness** (`max-age`) lets a cache answer without asking the server at all, until the copy is stale.
+> **Validation** asks the server "is my copy still current?" with `If-None-Match` (or `If-Modified-Since`); the server
+> answers `304` without a body. Freshness saves the round trip, validation only saves the bytes.
+>
+> A **private** cache (the browser) belongs to one user; a **public/shared** cache (proxy, CDN) serves many users.
+> `public` allows shared caches to store the response, `private` restricts it to the browser. Anything that depends on
+> the cookie must be `private`, otherwise a CDN could hand Ada's `/api/auth/me` to Bob.
+>
+> `no-store` means never write it down anywhere (our auth and write responses). `no-cache` means store it, but
+> revalidate before every use; with an ETag that is a cheap `304` (our comment list: it changes often, but a client that
+> already has it does not need the body again).
+>
+> `Vary` names request headers that change the response, so a cache keys its entries by them (`Vary: Accept-Encoding`
+> keeps gzip and plain apart; `Vary: Cookie` would mean one entry per user). Our public bear routes do not depend on the
+> cookie, so they need no `Vary: Cookie`; per-user responses are `private` or `no-store` instead.
+>
+> PWA strategies as headers: _cache first_ → long `max-age` plus `immutable` on fingerprinted assets (new URL on
+> change); _stale-while-revalidate_ → `max-age=60, stale-while-revalidate=300` (our bear list); _network first, fall
+> back to cache_ → `no-cache` with an ETag, optionally `stale-if-error`; _network only_ → `no-store` (auth, writes).
+
+#### Task 2: Server-side cache for the upstream
+
+`src/cache/cache.ts` is a cache-aside helper around `lru-cache`: `getOrLoad(key, load)` returns a hit, or starts the
+load. Concurrent misses for the same key join the load already in flight (request coalescing), so 50 parallel cold
+requests make one query. A failed load is not cached; a `clear()` during a load keeps that (possibly outdated) result
+out of the cache.
+
+- **Bear list** (`bearService.list`): key `bears:list:q=<lower-cased q>`, `max 500`, `ttl 60 s`.
+- **Wikipedia** (`POST /api/bears/refresh`, moderators only): the fetched bears are cached for 10 minutes, so repeated
+  refreshes do not hit Wikipedia again. A refresh upserts the bears and clears the list cache (event-based
+  invalidation).
+- **Seed**: `npm run db:seed` runs in its own process and cannot reach the API's memory; its changes show up when the
+  list entry expires, after at most 60 s (TTL).
+- `GET /metrics` returns the counters: `hits`, `misses`, and `loads` (misses that actually ran the query).
+
+Test: `50 parallel cold GET /api/bears hit the repository once` (the repository is slowed down by 50 ms so that all
+requests are in flight together).
+
+**Measurement:** built API (`node dist/server.js`, JSON logs to a file), compose database with the 8 seeded bears, same
+machine; each run done twice, the first one discarded as warm-up.
+`npx autocannon -c 50 -d 20 http://localhost:3000/api/bears`
+
+|                        | Req/Sec (avg) | p50 latency | p97.5 latency | p99 latency |
+| ---------------------- | ------------: | ----------: | ------------: | ----------: |
+| before (query per GET) |           925 |       52 ms |         76 ms |       93 ms |
+| after (LRU cache)      |         2,985 |       15 ms |         30 ms |       34 ms |
+
+`/metrics` after both runs. The 50 misses with 1 load are the 50 connections starting cold at the same time:
+
+```json
+{
+  "cache": {
+    "bears": { "hits": 106325, "misses": 50, "loads": 1 },
+    "wikipedia": { "hits": 0, "misses": 0, "loads": 0 }
+  }
+}
+```
+
+**Theory question:** Cache-aside versus read-through, TTL versus event-based invalidation, and the cache stampede
+problem. When would you move the cache to Redis, and what changes with several API instances?
+
+> **Answer:**
+>
+> **Cache-aside:** the service asks the cache, and on a miss loads from the database itself and puts the value in. The
+> cache is a plain key-value store; the service decides what and when (our `getOrLoad`). **Read-through:** the cache
+> knows the loader and loads on a miss by itself; the service only ever talks to the cache. Same effect, but the loading
+> logic moves into the cache layer.
+>
+> **TTL** bounds staleness by time and needs no coordination (the seed case: at most 60 s). **Event-based invalidation**
+> removes the entry when the data changes (refresh calls `clear()`), so staleness is near zero, but every writer has to
+> know every key; a forgotten writer leaves stale data until the TTL saves you. We use both.
+>
+> **Stampede:** a popular entry expires, many requests miss at the same moment, and all of them run the same expensive
+> load (the database or Wikipedia gets N identical calls exactly when it is busiest). Request coalescing fixes it: the
+> first miss starts the load, the others await the same promise.
+>
+> **Redis** when there is more than one API instance, or the cache should survive a deploy. With N in-process caches
+> there are N cold starts and N loads, and an invalidation reaches only the instance that ran the refresh; the others
+> serve stale data until their TTL. A shared Redis gives one copy and one invalidation, at the cost of a network hop,
+> serialisation and one more service to run; coalescing then needs a lock across instances as well.
+
+#### Task 3: Live comments with Server-Sent Events
+
+`GET /api/bears/:id/comments/stream` (`src/routes/comment-stream.ts`) answers with `text/event-stream` and never ends.
+Every create and delete writes the comment change and an event row in **one transaction**: migration `0005` adds
+`comment_events (bear_id, seq, type, payload, created_at)` with primary key `(bear_id, seq)`, and `bears.event_seq`.
+`UPDATE bears SET event_seq = event_seq + 1 … RETURNING` gives the next id per bear and locks the bear row until the
+commit, so the events of one bear commit in order. After the commit the service emits the event on an in-process
+`EventEmitter` (`src/realtime/comment-bus.ts`); each open stream writes it to its client.
+
+```
+$ curl -N localhost:3000/api/bears/ursus-arctos/comments/stream
+retry: 3000
+
+id: 0
+
+id: 1
+event: comment.created
+data: {"id":"01a233bd-…","bearId":"ursus-arctos","author":"sse-demo","text":"live from curl",…}
+
+id: 2
+event: comment.deleted
+data: {"id":"01a233bd-…"}
+```
+
+- **Connect:** subscribe to the bus first (events that arrive meanwhile are held back), then catch up, then go live.
+  Without `Last-Event-ID` the server sends `id: <latest seq>` with no data: that sets the browser's last event id
+  without firing an event, so a reconnect before the first comment still catches up.
+- **Reconnect:** `retry: 3000`; EventSource sends `Last-Event-ID: 42`, the server sends the rows with `seq > 42` from
+  the table, then live events. The events are in PostgreSQL, so an API restart loses nothing.
+- **Heartbeat:** `: ping` every 15 s, so proxies do not close an idle stream. nginx gets `proxy_buffering off` and a 1 h
+  read timeout (the API also sends `X-Accel-Buffering: no`).
+- **Slow consumer:** if `res.write()` reports a full buffer and more than 1 MiB is queued for the client, the stream is
+  destroyed; EventSource reconnects and catches up from its last id.
+- **Web:** `subscribeComments()` (`apps/web/src/app/comments/comment-stream.ts`) opens an `EventSource` for the bear;
+  `CommentSection` adds or removes comments without reloading. The author's own tab receives its comment twice (POST
+  response and stream), so comments are matched by id.
+
+Checked: a comment posted with curl through nginx (`:8080`) arrived on an open stream and on the open bear page in the
+browser within a second. After stopping and restarting the API, `curl -N -H 'Last-Event-ID: 1' …/comments/stream`
+replayed event 2.
+
+**Theory question:** Compare polling, long polling, SSE and WebSockets and justify SSE for this case. What does ordering
+per entity mean, how does the server deal with a slow consumer, and why does the in-process bus stop working with two
+API instances?
+
+> **Answer:**
+>
+> **Polling** asks every N seconds: simple, but a delay of up to N and mostly empty requests. **Long polling** keeps the
+> request open until there is data, then the client asks again: near realtime, but a new request after every message and
+> the client has to handle resyncing itself. **SSE** is one HTTP response that never ends, server to client only, with
+> automatic reconnect and `Last-Event-ID` built into the browser; it is plain HTTP, so cookies, CORS, proxies and HTTP/2
+> work as usual. **WebSockets** are a full-duplex channel after an `Upgrade`: needed for chat, presence or games, but a
+> separate protocol without built-in reconnect or resync. Live comments only flow from server to client, and writes stay
+> normal POSTs with validation, auth and (later) idempotency. So SSE gives exactly what we need, with the least extra
+> code.
+>
+> **Ordering per entity:** all events of one bear arrive in the order they happened and without gaps (seq 41 before 42).
+> If ids were only unique, 42 could commit before 41, and a client that has seen 42 would never get 41. The row lock
+> from `UPDATE bears SET event_seq = event_seq + 1` orders the transactions of one bear; different bears do not wait for
+> each other. A total order across all bears would make every comment wait on one row, and nobody needs it.
+>
+> **Slow consumer:** `res.write()` buffers in memory when the client reads slowly. One slow client must not grow the
+> memory forever or hold up the others, so above 1 MiB queued we close its stream. It reconnects with its last id and
+> catches up from the table. Alternatives would be to drop events (then the client has to reload) or to send only ids.
+>
+> **Two instances:** the `EventEmitter` lives in one process. A POST handled by instance A emits on A's bus; clients
+> connected to instance B never hear about it until they reconnect. The fix is a shared channel after the commit
+> (PostgreSQL `LISTEN/NOTIFY`, Redis pub/sub): every instance subscribes and fans out to its own clients. The catch-up
+> from `comment_events` already works across instances, because it reads from the database.
+
+---
+
 ## In-Class Accessibility Workshop
 
 You might have noticed that the base project has a number of accessibility issues - your task is to explore the existing

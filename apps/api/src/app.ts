@@ -18,6 +18,7 @@ import {
 import { AppError, RouteNotFoundError, toProblem } from './errors.js';
 import { transformObject } from './openapi.js';
 import { configPlugin } from './plugins/config.js';
+import { registerHttpCache } from './plugins/http-cache.js';
 import { registerSecurity } from './plugins/security.js';
 import {
   describeError,
@@ -26,14 +27,21 @@ import {
 import { authRoutes } from './routes/auth.js';
 import { bearRoutes } from './routes/bears.js';
 import { commentRoutes } from './routes/comments.js';
+import { commentStreamRoutes } from './routes/comment-stream.js';
+import { createCommentBus } from './realtime/comment-bus.js';
 import { debugRoutes } from './routes/debug.js';
 import { healthRoutes } from './routes/health.js';
+import { metricsRoutes } from './routes/metrics.js';
 import type { Repos } from './repositories/types.js';
 import type { Env } from './schemas/env.js';
 import type { Problem } from './schemas/problem.js';
 import { createAuthService } from './services/auth-service.js';
 import { createBearService } from './services/bear-service.js';
 import { createCommentService } from './services/comment-service.js';
+import {
+  createWikipediaClient,
+  type WikipediaClient,
+} from './upstream/wikipedia.js';
 
 const HTTP_INTERNAL_SERVER_ERROR = 500;
 const REQUEST_ID_HEADER = 'x-request-id';
@@ -47,6 +55,8 @@ export interface BuildAppOptions {
   logger?: FastifyServerOptions['logger'];
   /** PostgreSQL in server.ts; tests use the built-in memory store. */
   sessionStore?: SessionStore;
+  /** Used by POST /api/bears/refresh; tests pass a fake. */
+  wiki?: WikipediaClient;
 }
 
 async function sendProblem(
@@ -71,6 +81,8 @@ export async function buildApp(
   const app = Fastify({
     // The parser rejects bigger bodies (413) before any schema runs.
     bodyLimit: BODY_LIMIT_BYTES,
+    // Open SSE streams never go idle; without this, close() waits for them.
+    forceCloseConnections: true,
     logger: options.logger ?? false,
     logController: new RequestLogController(),
     requestIdHeader: false,
@@ -116,6 +128,7 @@ export async function buildApp(
   await app.register(configPlugin, { env: options.env });
 
   await registerSecurity(app, options.env);
+  registerHttpCache(app);
 
   // API docs only outside production (A02: no public Swagger UI).
   const docs = options.env.NODE_ENV !== 'production';
@@ -164,16 +177,27 @@ export async function buildApp(
     });
   }
   app.decorate('authService', createAuthService(options.repos.users));
-  app.decorate('bearService', createBearService(options.repos.bears));
+  app.decorate(
+    'bearService',
+    createBearService(
+      options.repos.bears,
+      options.wiki ?? createWikipediaClient(options.env, globalThis.fetch),
+      app.log
+    )
+  );
+  const commentBus = createCommentBus();
+  app.decorate('commentBus', commentBus);
   app.decorate(
     'commentService',
-    createCommentService(options.repos, options.env.REPORT_MODE)
+    createCommentService(options.repos, options.env.REPORT_MODE, commentBus)
   );
 
   await app.register(healthRoutes, { ping: options.ping });
+  await app.register(metricsRoutes);
   await app.register(authRoutes);
   await app.register(bearRoutes);
   await app.register(commentRoutes);
+  await app.register(commentStreamRoutes);
   if (options.env.ENABLE_DEBUG_ROUTES) {
     await app.register(debugRoutes);
   }

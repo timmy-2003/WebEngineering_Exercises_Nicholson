@@ -271,3 +271,26 @@ describe.each(['naive', 'locked'] as const)(
     });
   }
 );
+
+describe('moderation job', () => {
+  it('creating a comment enqueues one moderate-comment job', async () => {
+    const repos = createMemoryRepos({ bears: testBears });
+    await createUser(repos, 'bob@x.org');
+    const own = await testApp({ env, repos });
+    const res = await own.inject({
+      method: 'POST',
+      url: '/api/bears/ursus-arctos/comments',
+      headers: { cookie: await login(own, 'bob@x.org') },
+      payload: { text: 'Hi' },
+    });
+
+    const job = await repos.jobs.claim();
+
+    expect(job).toMatchObject({
+      type: 'moderate-comment',
+      payload: { commentId: Comment.parse(res.json()).id },
+    });
+    expect(await repos.jobs.claim()).toBeNull();
+    await own.close();
+  });
+});
